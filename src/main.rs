@@ -8,6 +8,7 @@ mod devices;
 mod eventhandler;
 mod geofence;
 mod gps;
+mod hdmi_capture;
 mod matrix;
 mod oui;
 mod pcapng;
@@ -257,6 +258,19 @@ struct Arguments {
     /// Optional - Do NOT attempt rogue M2 collection
     #[arg(long, help_heading = "Attacks")]
     disable_roguem2: bool,
+
+    /// Optional - V4L2 device path for HDMI capture (e.g. /dev/video0). Disabled if not set.
+    #[arg(long, help_heading = "HDMI Capture", name = "V4L2 Device Path")]
+    hdmi_device: Option<String>,
+
+    /// Optional - Seconds between saved HDMI frames (default 5).
+    #[arg(
+        long,
+        default_value_t = 5,
+        help_heading = "HDMI Capture",
+        name = "Frame Interval (seconds)"
+    )]
+    hdmi_interval: u64,
 }
 
 #[derive(Default)]
@@ -429,6 +443,7 @@ pub struct OxideRuntime {
     target_data: TargetData,
     if_hardware: IfHardware,
     config: Config,
+    hdmi_capture: Option<hdmi_capture::HdmiCapture>,
 }
 
 impl OxideRuntime {
@@ -1007,7 +1022,7 @@ impl OxideRuntime {
 
         let file_data: FileData = FileData {
             oui_database: oui_db,
-            file_prefix,
+            file_prefix: file_prefix.clone(),
             start_time: date_time,
             current_pcap: pcap_file,
             db_writer: database,
@@ -1076,6 +1091,30 @@ impl OxideRuntime {
             attack_rate: AttackRate::from_u8(cli_args.rate),
         };
 
+        let hdmi_capture = if let Some(ref device) = cli_args.hdmi_device {
+            let output_dir = format!("{}_hdmi", file_prefix);
+            let cfg = hdmi_capture::HdmiCaptureConfig {
+                device: device.clone(),
+                output_dir: std::path::PathBuf::from(&output_dir),
+                interval_secs: cli_args.hdmi_interval,
+                width: 1920,
+                height: 1080,
+            };
+            println!("📷 HDMI Capture: device={device}, output={output_dir}, interval={}s", cli_args.hdmi_interval);
+            match hdmi_capture::HdmiCapture::start(cfg) {
+                Ok(cap) => {
+                    println!("✅ HDMI capture started.");
+                    Some(cap)
+                }
+                Err(e) => {
+                    println!("❌ HDMI capture failed to start: {e}");
+                    None
+                }
+            }
+        } else {
+            None
+        };
+
         OxideRuntime {
             raw_sockets,
             config,
@@ -1089,6 +1128,7 @@ impl OxideRuntime {
             counters: Counters::default(),
             status_log: log,
             eventhandler,
+            hdmi_capture,
         }
     }
 
@@ -3359,6 +3399,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     oxide.file_data.current_pcap.stop();
     oxide.file_data.gps_source.stop();
     oxide.file_data.db_writer.stop();
+    if let Some(ref cap) = oxide.hdmi_capture {
+        cap.stop();
+        println!("📷 HDMI capture stopped ({} frames saved).", cap.frame_count());
+    }
 
     println!();
 
